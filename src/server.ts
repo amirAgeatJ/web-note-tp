@@ -12,6 +12,21 @@ async function main(): Promise<void> {
   app.use(express.json());
   app.use(express.static(path.join(__dirname, "..", "public")));
 
+  const orderSubscribers = new Map<number, Response[]>();
+  let stockSubscribers: Response[] = [];
+
+  function sendOrderEvent(order: Order): void {
+    const subs = orderSubscribers.get(order.id);
+    if (!subs) return;
+    const payload = `event: order\ndata: ${JSON.stringify(order)}\n\n`;
+    subs.forEach((res) => res.write(payload));
+  }
+
+  function sendStockEvent(product: Product): void {
+    const payload = `event: stock\ndata: ${JSON.stringify(product)}\n\n`;
+    stockSubscribers.forEach((res) => res.write(payload));
+  }
+
   app.get("/api/health", (_req: Request, res: Response) => {
     res.json({ status: "ok" });
   });
@@ -76,6 +91,7 @@ async function main(): Promise<void> {
 
     product.stock -= quantity;
     await db.push("/products", products, true);
+    sendStockEvent(product);
 
     const newOrder: Order = {
       id: orders.length + 1,
@@ -87,6 +103,7 @@ async function main(): Promise<void> {
     };
     orders.push(newOrder);
     await db.push("/orders", orders, true);
+    sendOrderEvent(newOrder);
 
     res.status(201).json(newOrder);
   });
@@ -108,6 +125,7 @@ async function main(): Promise<void> {
 
     order.status = "shipped";
     await db.push("/orders", orders, true);
+    sendOrderEvent(order);
 
     setTimeout(async () => {
       const current = await db.getData("/orders") as Order[];
@@ -116,6 +134,7 @@ async function main(): Promise<void> {
       if (target && target.status === "shipped") {
         target.status = "delivered";
         await db.push("/orders", current, true);
+        sendOrderEvent(target);
       }
     }, 20000);
 
@@ -143,12 +162,48 @@ async function main(): Promise<void> {
     if (product) {
       product.stock += order.quantity;
       await db.push("/products", products, true);
+      sendStockEvent(product);
     }
 
     order.status = "cancelled";
     await db.push("/orders", orders, true);
+    sendOrderEvent(order);
 
     res.json(order);
+  });
+
+  app.get("/api/orders/:id/events", (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+
+    res.set({
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    });
+    res.flushHeaders();
+
+    const subs = orderSubscribers.get(id) ?? [];
+    subs.push(res);
+    orderSubscribers.set(id, subs);
+
+    req.on("close", () => {
+      orderSubscribers.set(id, (orderSubscribers.get(id) ?? []).filter((r) => r !== res));
+    });
+  });
+
+  app.get("/api/stock/events", (req: Request, res: Response) => {
+    res.set({
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    });
+    res.flushHeaders();
+
+    stockSubscribers.push(res);
+
+    req.on("close", () => {
+      stockSubscribers = stockSubscribers.filter((r) => r !== res);
+    });
   });
 
   app.listen(PORT, () => {
