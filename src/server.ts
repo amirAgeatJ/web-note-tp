@@ -91,6 +91,66 @@ async function main(): Promise<void> {
     res.status(201).json(newOrder);
   });
 
+  app.patch("/api/orders/:id/ship", async (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    const orders = await db.getData("/orders") as Order[];
+    const order = orders.find((o) => o.id === id);
+
+    if (!order) {
+      res.status(404).json({ error: "Commande introuvable" });
+      return;
+    }
+
+    if (order.status !== "preparing") {
+      res.status(409).json({ error: "Transition impossible" });
+      return;
+    }
+
+    order.status = "shipped";
+    await db.push("/orders", orders, true);
+
+    setTimeout(async () => {
+      const current = await db.getData("/orders") as Order[];
+      const target = current.find((o) => o.id === id);
+
+      if (target && target.status === "shipped") {
+        target.status = "delivered";
+        await db.push("/orders", current, true);
+      }
+    }, 20000);
+
+    res.json(order);
+  });
+
+  app.patch("/api/orders/:id/cancel", async (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    const orders = await db.getData("/orders") as Order[];
+    const order = orders.find((o) => o.id === id);
+
+    if (!order) {
+      res.status(404).json({ error: "Commande introuvable" });
+      return;
+    }
+
+    if (order.status !== "preparing") {
+      res.status(409).json({ error: "Annulation impossible" });
+      return;
+    }
+
+    const products = await db.getData("/products") as Product[];
+    const product = products.find((p) => p.id === order.productId);
+
+    if (product) {
+      product.stock += order.quantity;
+      await db.push("/products", products, true);
+    }
+
+    order.status = "cancelled";
+    await db.push("/orders", orders, true);
+
+    res.json(order);
+  });
+
   app.listen(PORT, () => {
     console.log(`Server listening on http://localhost:${PORT}`);
   });
